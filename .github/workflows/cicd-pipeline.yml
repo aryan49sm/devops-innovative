@@ -2,13 +2,12 @@ name: CI/CD Pipeline - DevSecOps
 
 on:
   push:
-    branches: [ main, develop ]
-    paths:
-      - 'devops-innovative/**'
+    branches: [ main, master, develop ]
+    paths-ignore:
+      - '**.md'
+      - '.gitignore'
   pull_request:
-    branches: [ main ]
-    paths:
-      - 'devops-innovative/**'
+    branches: [ main, master ]
   workflow_dispatch:
 
 env:
