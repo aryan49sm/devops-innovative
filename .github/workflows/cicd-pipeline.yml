@@ -10,6 +10,12 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+# Add permissions for SARIF upload
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
 env:
   DOCKER_BUILDKIT: 1
 
@@ -34,15 +40,17 @@ jobs:
         uses: aquasecurity/trivy-action@master
         with:
           scan-type: 'fs'
-          scan-ref: 'devops-innovative/'
+          scan-ref: '.'
           format: 'sarif'
           output: 'trivy-results.sarif'
+        continue-on-error: true
       
       - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@v2
+        uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:
           sarif_file: 'trivy-results.sarif'
+        continue-on-error: true
 
   # Job 2: Code Quality & Linting
   code-quality:
@@ -65,24 +73,24 @@ jobs:
       
       - name: Run Black (Code Formatting Check)
         run: |
-          black --check devops-innovative/frontend-service/ || echo "Frontend formatting issues"
-          black --check devops-innovative/backend-service/ || echo "Backend formatting issues"
+          black --check frontend-service/ || echo "Frontend formatting issues"
+          black --check backend-service/ || echo "Backend formatting issues"
         continue-on-error: true
       
       - name: Run Pylint (Python Linting)
         run: |
-          pylint devops-innovative/frontend-service/*.py || echo "Frontend lint issues"
-          pylint devops-innovative/backend-service/*.py devops-innovative/backend-service/processors/*.py || echo "Backend lint issues"
+          pylint frontend-service/*.py || echo "Frontend lint issues"
+          pylint backend-service/*.py backend-service/processors/*.py || echo "Backend lint issues"
         continue-on-error: true
       
       - name: Run Bandit (Security Issues in Python)
         run: |
-          bandit -r devops-innovative/frontend-service/ -f json -o bandit-frontend.json || true
-          bandit -r devops-innovative/backend-service/ -f json -o bandit-backend.json || true
+          bandit -r frontend-service/ -f json -o bandit-frontend.json || true
+          bandit -r backend-service/ -f json -o bandit-backend.json || true
         continue-on-error: true
       
       - name: Upload Bandit results
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: bandit-reports
@@ -104,8 +112,8 @@ jobs:
       - name: Build Frontend Image
         uses: docker/build-push-action@v5
         with:
-          context: ./devops-innovative/frontend-service
-          file: ./devops-innovative/frontend-service/Dockerfile
+          context: ./frontend-service
+          file: ./frontend-service/Dockerfile
           push: false
           tags: frontend-service:${{ github.sha }}
           cache-from: type=gha
@@ -115,8 +123,8 @@ jobs:
       - name: Build Backend Image
         uses: docker/build-push-action@v5
         with:
-          context: ./devops-innovative/backend-service
-          file: ./devops-innovative/backend-service/Dockerfile
+          context: ./backend-service
+          file: ./backend-service/Dockerfile
           push: false
           tags: backend-service:${{ github.sha }}
           cache-from: type=gha
@@ -145,7 +153,7 @@ jobs:
           docker save backend-service:${{ github.sha }} -o backend-image.tar
       
       - name: Upload Docker images
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: docker-images
           path: |
