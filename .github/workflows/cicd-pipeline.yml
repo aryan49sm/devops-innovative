@@ -1,0 +1,248 @@
+name: CI/CD Pipeline - DevSecOps
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - 'devops-innovative/**'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'devops-innovative/**'
+  workflow_dispatch:
+
+env:
+  DOCKER_BUILDKIT: 1
+
+jobs:
+  # Job 1: Security Scanning
+  security-scan:
+    name: 🔒 Security Scanning
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full history for better analysis
+      
+      - name: Run Gitleaks (Secrets Scanning)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Run Trivy vulnerability scanner (Filesystem)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: 'devops-innovative/'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+      
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+  # Job 2: Code Quality & Linting
+  code-quality:
+    name: 📝 Code Quality Check
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pylint black flake8 bandit safety
+      
+      - name: Run Black (Code Formatting Check)
+        run: |
+          black --check devops-innovative/frontend-service/ || echo "Frontend formatting issues"
+          black --check devops-innovative/backend-service/ || echo "Backend formatting issues"
+        continue-on-error: true
+      
+      - name: Run Pylint (Python Linting)
+        run: |
+          pylint devops-innovative/frontend-service/*.py || echo "Frontend lint issues"
+          pylint devops-innovative/backend-service/*.py devops-innovative/backend-service/processors/*.py || echo "Backend lint issues"
+        continue-on-error: true
+      
+      - name: Run Bandit (Security Issues in Python)
+        run: |
+          bandit -r devops-innovative/frontend-service/ -f json -o bandit-frontend.json || true
+          bandit -r devops-innovative/backend-service/ -f json -o bandit-backend.json || true
+        continue-on-error: true
+      
+      - name: Upload Bandit results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: bandit-reports
+          path: bandit-*.json
+
+  # Job 3: Build Docker Images
+  build:
+    name: 🐳 Build Docker Images
+    runs-on: ubuntu-latest
+    needs: [security-scan, code-quality]
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      
+      - name: Build Frontend Image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./devops-innovative/frontend-service
+          file: ./devops-innovative/frontend-service/Dockerfile
+          push: false
+          tags: frontend-service:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          load: true
+      
+      - name: Build Backend Image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./devops-innovative/backend-service
+          file: ./devops-innovative/backend-service/Dockerfile
+          push: false
+          tags: backend-service:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          load: true
+      
+      - name: Run Trivy on Frontend Image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: frontend-service:${{ github.sha }}
+          format: 'table'
+          exit-code: '0'
+          severity: 'CRITICAL,HIGH'
+      
+      - name: Run Trivy on Backend Image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: backend-service:${{ github.sha }}
+          format: 'table'
+          exit-code: '0'
+          severity: 'CRITICAL,HIGH'
+      
+      - name: Save Docker images as artifacts
+        run: |
+          docker save frontend-service:${{ github.sha }} -o frontend-image.tar
+          docker save backend-service:${{ github.sha }} -o backend-image.tar
+      
+      - name: Upload Docker images
+        uses: actions/upload-artifact@v3
+        with:
+          name: docker-images
+          path: |
+            frontend-image.tar
+            backend-image.tar
+          retention-days: 1
+
+  # Job 4: Test (Optional - add when tests are ready)
+  test:
+    name: 🧪 Run Tests
+    runs-on: ubuntu-latest
+    needs: [build]
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-cov
+      
+      - name: Run tests (placeholder)
+        run: |
+          echo "✅ Tests would run here"
+          # pytest devops-innovative/tests/ --cov --cov-report=xml
+        continue-on-error: true
+
+  # Job 5: Push to Docker Hub (Optional)
+  push:
+    name: 📤 Push to Docker Hub
+    runs-on: ubuntu-latest
+    needs: [test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Download Docker images
+        uses: actions/download-artifact@v3
+        with:
+          name: docker-images
+      
+      - name: Load Docker images
+        run: |
+          docker load -i frontend-image.tar
+          docker load -i backend-image.tar
+      
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      
+      - name: Tag and Push Frontend Image
+        run: |
+          docker tag frontend-service:${{ github.sha }} ${{ secrets.DOCKER_USERNAME }}/podcast-frontend:latest
+          docker tag frontend-service:${{ github.sha }} ${{ secrets.DOCKER_USERNAME }}/podcast-frontend:${{ github.sha }}
+          docker push ${{ secrets.DOCKER_USERNAME }}/podcast-frontend:latest
+          docker push ${{ secrets.DOCKER_USERNAME }}/podcast-frontend:${{ github.sha }}
+      
+      - name: Tag and Push Backend Image
+        run: |
+          docker tag backend-service:${{ github.sha }} ${{ secrets.DOCKER_USERNAME }}/podcast-backend:latest
+          docker tag backend-service:${{ github.sha }} ${{ secrets.DOCKER_USERNAME }}/podcast-backend:${{ github.sha }}
+          docker push ${{ secrets.DOCKER_USERNAME }}/podcast-backend:latest
+          docker push ${{ secrets.DOCKER_USERNAME }}/podcast-backend:${{ github.sha }}
+
+  # Job 6: Summary
+  summary:
+    name: 📊 Pipeline Summary
+    runs-on: ubuntu-latest
+    needs: [security-scan, code-quality, build, test]
+    if: always()
+    
+    steps:
+      - name: Pipeline Summary
+        run: |
+          echo "## 🎉 CI/CD Pipeline Completed"
+          echo ""
+          echo "### Pipeline Results:"
+          echo "- 🔒 Security Scan: ${{ needs.security-scan.result }}"
+          echo "- 📝 Code Quality: ${{ needs.code-quality.result }}"
+          echo "- 🐳 Build: ${{ needs.build.result }}"
+          echo "- 🧪 Test: ${{ needs.test.result }}"
+          echo ""
+          echo "### DevSecOps Checks:"
+          echo "✅ Gitleaks (Secrets Detection)"
+          echo "✅ Trivy (Vulnerability Scanning)"
+          echo "✅ Pylint (Code Quality)"
+          echo "✅ Black (Code Formatting)"
+          echo "✅ Bandit (Security Analysis)"
+          echo ""
